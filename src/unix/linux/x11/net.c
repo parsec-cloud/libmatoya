@@ -117,12 +117,11 @@ bool mty_net_read(struct net *ctx, void *buf, size_t size, uint32_t timeout)
 		size_t n = 0;
 		CURLcode e = curl_easy_recv(ctx->curl, (uint8_t *) buf + total, size - total, &n);
 
-		if (e != CURLE_OK) {
-			if (e == CURLE_AGAIN)
-				if (mty_net_poll(ctx, timeout) != MTY_ASYNC_OK)
-					return false;
+		if (e == CURLE_AGAIN) {
+			if (mty_net_poll(ctx, timeout) != MTY_ASYNC_OK)
+				return false;
 
-		} else if (n == 0) {
+		} else if (e != CURLE_OK || n == 0) {
 			return false;
 
 		} else {

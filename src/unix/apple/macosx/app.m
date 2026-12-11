@@ -1274,7 +1274,7 @@ static void view_updateTrackingAreas(NSView *self, SEL _cmd)
 	if (ctx->area)
 		[self removeTrackingArea:ctx->area];
 
-	NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways;
+	NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways;
 	ctx->area = [[NSTrackingArea alloc] initWithRect:self.bounds options:options owner:self.window userInfo:nil];
 
 	[self addTrackingArea:ctx->area];

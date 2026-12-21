@@ -10,6 +10,7 @@ import android.view.MotionEvent;
 import android.view.KeyEvent;
 import android.view.GestureDetector;
 import android.view.ScaleGestureDetector;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -60,6 +61,25 @@ public class Matoya extends SurfaceView implements
 	boolean hiddenCursor;
 	boolean defaultCursor;
 	boolean kbShowing;
+
+	// Two finger movement feeds both the scroll and the scale detector. Each two finger
+	// gesture is classified once, then only the winning detector is forwarded.
+	static final int GESTURE_NONE = 0;
+	static final int GESTURE_SCROLL = 1;
+	static final int GESTURE_SCALE = 2;
+	int gesture;
+	boolean scaleForwarded;
+	float gestureSpan;
+	float gestureFocusX;
+	float gestureFocusY;
+	int touchSlop;
+
+	// A two finger scroll is locked to one axis when the initial movement clearly
+	// favors it, so finger wobble does not leak into the other axis
+	static final int SCROLL_AXIS_BOTH = 0;
+	static final int SCROLL_AXIS_X = 1;
+	static final int SCROLL_AXIS_Y = 2;
+	int scrollAxis;
 	float displayDensity;
 	int scrollY;
 
@@ -104,6 +124,7 @@ public class Matoya extends SurfaceView implements
 
 		this.detector = new GestureDetector(activity, this);
 		this.sdetector = new ScaleGestureDetector(activity, this);
+		this.touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
 		this.scroller = new OverScroller(activity);
 
 		this.displayDensity = activity.getResources().getDisplayMetrics().density;
@@ -315,13 +336,66 @@ public class Matoya extends SurfaceView implements
 				app_mouse_motion(false, event.getX(0), event.getY(0));
 
 		} else {
+			classifyGesture(event);
+
 			this.detector.onTouchEvent(event);
 			this.sdetector.onTouchEvent(event);
 
 			app_unhandled_touch(event.getActionMasked(), event.getX(0), event.getY(0), event.getPointerCount());
+
+			// Release after the detectors so onScaleEnd is still forwarded
+			int action = event.getActionMasked();
+			if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ||
+				(action == MotionEvent.ACTION_POINTER_UP && event.getPointerCount() <= 2))
+				this.gesture = GESTURE_NONE;
 		}
 
 		return true;
+	}
+
+	// GestureDetector drops its touch slop once a second finger is down and reports
+	// onScroll on any 1px focus movement, while ScaleGestureDetector waits for twice
+	// the touch slop of span change. Left to the detectors, scroll wins every pinch,
+	// so compare span change against focus movement ourselves.
+	private void classifyGesture(MotionEvent event) {
+		if (event.getPointerCount() < 2)
+			return;
+
+		float dx = event.getX(1) - event.getX(0);
+		float dy = event.getY(1) - event.getY(0);
+		float span = (float) Math.hypot(dx, dy);
+		float focusX = (event.getX(0) + event.getX(1)) / 2.0f;
+		float focusY = (event.getY(0) + event.getY(1)) / 2.0f;
+
+		int action = event.getActionMasked();
+
+		if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() == 2) {
+			this.gesture = GESTURE_NONE;
+			this.scaleForwarded = false;
+			this.gestureSpan = span;
+			this.gestureFocusX = focusX;
+			this.gestureFocusY = focusY;
+			return;
+		}
+
+		if (action != MotionEvent.ACTION_MOVE || this.gesture != GESTURE_NONE)
+			return;
+
+		float spanDelta = Math.abs(span - this.gestureSpan);
+		float focusDelta = (float) Math.hypot(focusX - this.gestureFocusX, focusY - this.gestureFocusY);
+
+		if (Math.max(spanDelta, focusDelta) < this.touchSlop)
+			return;
+
+		this.gesture = spanDelta > focusDelta ? GESTURE_SCALE : GESTURE_SCROLL;
+
+		if (this.gesture == GESTURE_SCROLL) {
+			float axisX = Math.abs(focusX - this.gestureFocusX);
+			float axisY = Math.abs(focusY - this.gestureFocusY);
+
+			this.scrollAxis = axisX > 2.0f * axisY ? SCROLL_AXIS_X :
+				axisY > 2.0f * axisX ? SCROLL_AXIS_Y : SCROLL_AXIS_BOTH;
+		}
 	}
 
 	@Override
@@ -362,6 +436,22 @@ public class Matoya extends SurfaceView implements
 	public boolean onScroll(MotionEvent event1, MotionEvent event2, float distanceX, float distanceY) {
 		if (isMouseEvent(event1) || isMouseEvent(event2))
 			return false;
+
+		// Two finger scrolling is only forwarded once classified as a scroll, and only
+		// along its locked axis
+		if (event2.getPointerCount() > 1) {
+			if (this.gesture != GESTURE_SCROLL)
+				return true;
+
+			if (this.scrollAxis == SCROLL_AXIS_X)
+				distanceY = 0.0f;
+
+			if (this.scrollAxis == SCROLL_AXIS_Y)
+				distanceX = 0.0f;
+
+			if (Math.round(distanceX) == 0 && Math.round(distanceY) == 0)
+				return true;
+		}
 
 		this.scroller.forceFinished(true);
 		app_scroll(event2.getX(0), event2.getY(0), distanceX, distanceY, event2.getPointerCount());
@@ -452,6 +542,20 @@ public class Matoya extends SurfaceView implements
 	}
 
 	private void processScale(ScaleGestureDetector sdetector, boolean start, boolean stop) {
+		// Only forwarded once classified as a pinch. The detector may have begun
+		// before that, so the first forwarded event is always a start.
+		if (this.gesture != GESTURE_SCALE)
+			return;
+
+		if (!this.scaleForwarded) {
+			if (stop)
+				return;
+
+			start = true;
+		}
+
+		this.scaleForwarded = !stop;
+
 		float scale = sdetector.getScaleFactor();
 		float focusX = sdetector.getFocusX();
 		float focusY = sdetector.getFocusY();

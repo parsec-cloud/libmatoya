@@ -434,15 +434,19 @@ JNIEXPORT void JNICALL Java_group_matoya_lib_Matoya_app_1scroll(JNIEnv *env, job
 {
 	CTX.should_detach = false;
 
-	// Single finger scrolling in touchscreen mode OR two finger scrolling in
-	// trackpad mode moves to the touch location and produces a scroll event
+	// Single finger scrolling in touchscreen mode moves to the touch location and
+	// produces a scroll event. Two finger scrolling in trackpad mode scrolls at the
+	// current cursor position without moving it, like a physical trackpad.
 	if (CTX.input == MTY_INPUT_MODE_TOUCHSCREEN ||
 		(CTX.long_button == MTY_BUTTON_NONE && fingers > 1))
 	{
+		// A two finger tap becomes a right click on POINTER_UP, but this is a scroll
+		CTX.double_tap = false;
+
 		MTY_Event evt = {0};
 
 		// Negative init values mean "don't move the cursor"
-		if (abs_x > 0.0f || abs_y > 0.0f) {
+		if (CTX.input == MTY_INPUT_MODE_TOUCHSCREEN && (abs_x > 0.0f || abs_y > 0.0f)) {
 			evt.type = MTY_EVENT_MOTION;
 			evt.motion.relative = CTX.relative;
 			evt.motion.x = CTX.relative ? -lrint(x) : lrint(abs_x);
@@ -452,8 +456,12 @@ JNIEXPORT void JNICALL Java_group_matoya_lib_Matoya_app_1scroll(JNIEnv *env, job
 
 		evt.type = MTY_EVENT_SCROLL;
 		evt.scroll.pixels = true;
+		// Positive x scrolls right, same as Windows WM_MOUSEHWHEEL. Content follows the
+		// fingers, so dragging left (positive distance) scrolls right, unlike y which is
+		// inverted because positive wheel y scrolls up. Single finger scrolling in
+		// touchscreen mode stays vertical only.
 		evt.scroll.y = -lrint(y);
-		evt.scroll.x = 0;
+		evt.scroll.x = fingers > 1 ? lrint(x) : 0;
 		app_push_event(&CTX, &evt);
 
 	// While single finger scrolling in trackpad mode, convert to mouse motion
@@ -471,6 +479,9 @@ JNIEXPORT void JNICALL Java_group_matoya_lib_Matoya_app_1scale(JNIEnv *env, jobj
 	jfloat scaleFactor, jfloat focus_x, jfloat focus_y, jboolean start, jboolean stop)
 {
 	CTX.should_detach = true;
+
+	// A two finger tap becomes a right click on POINTER_UP, but this is a pinch
+	CTX.double_tap = false;
 
 	MTY_Event evt = {0};
 	evt.type = MTY_EVENT_SCALE;

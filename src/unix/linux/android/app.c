@@ -108,6 +108,10 @@ int main(int argc, char **argv);
 static void app_push_event(MTY_App *ctx, MTY_Event *evt)
 {
 	MTY_Event *qevt = MTY_QueueGetInputBuffer(ctx->events);
+
+	if (!qevt)
+		return;
+
 	*qevt = *evt;
 
 	MTY_QueuePush(ctx->events, sizeof(MTY_Event));

@@ -10,7 +10,9 @@ import android.view.MotionEvent;
 import android.view.KeyEvent;
 import android.view.GestureDetector;
 import android.view.ScaleGestureDetector;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
+import android.view.WindowInsets;
 import android.view.PointerIcon;
 import android.view.InputDevice;
 import android.view.InputEvent;
@@ -29,11 +31,13 @@ import android.content.ClipboardManager;
 import android.content.res.Configuration;
 import android.content.pm.ActivityInfo;
 import android.hardware.input.InputManager;
-import android.util.Log;
-import android.util.DisplayMetrics;
 import android.util.Base64;
-import android.widget.Scroller;
+import android.widget.FrameLayout;
+import android.widget.OverScroller;
+import android.os.Build;
+import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.net.Uri;
 
 public class Matoya extends SurfaceView implements
@@ -51,11 +55,26 @@ public class Matoya extends SurfaceView implements
 	PointerIcon invisCursor;
 	GestureDetector detector;
 	ScaleGestureDetector sdetector;
-	Scroller scroller;
+	OverScroller scroller;
 	Vibrator vibrator;
 	boolean hiddenCursor;
 	boolean defaultCursor;
-	boolean kbShowing;
+	volatile boolean kbShowing;
+
+	static final int GESTURE_NONE = 0;
+	static final int GESTURE_SCROLL = 1;
+	static final int GESTURE_SCALE = 2;
+	int gesture;
+	boolean scaleForwarded;
+	float gestureSpan;
+	float gestureFocusX;
+	float gestureFocusY;
+	int touchSlop;
+
+	static final int SCROLL_AXIS_BOTH = 0;
+	static final int SCROLL_AXIS_X = 1;
+	static final int SCROLL_AXIS_Y = 2;
+	int scrollAxis;
 	float displayDensity;
 	int scrollY;
 
@@ -75,6 +94,7 @@ public class Matoya extends SurfaceView implements
 	native void app_mouse_motion(boolean relative, float x, float y);
 	native void app_mouse_button(boolean pressed, int button, float x, float y);
 	native void app_generic_scroll(float x, float y);
+	native void app_scale(float scaleFactor, float focusX, float focusY, boolean begin, boolean end);
 	native void app_button(int deviceId, boolean pressed, int code, boolean axis_triggers);
 	native void app_axis(int deviceId, float hatX, float hatY, float lX, float lY, float rX, float rY,
 		float lT, float rT, float lTalt, float rTalt);
@@ -90,14 +110,19 @@ public class Matoya extends SurfaceView implements
 		this.activity = activity;
 
 		this.kbmap = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
-		this.vibrator = (Vibrator) activity.getSystemService(Context.VIBRATOR_SERVICE);
+
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+			this.vibrator = activity.getSystemService(VibratorManager.class).getDefaultVibrator();
+		} else {
+			this.vibrator = activity.getSystemService(Vibrator.class);
+		}
+
 		this.detector = new GestureDetector(activity, this);
 		this.sdetector = new ScaleGestureDetector(activity, this);
-		this.scroller = new Scroller(activity);
+		this.touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
+		this.scroller = new OverScroller(activity);
 
-		DisplayMetrics dm = new DisplayMetrics();
-		this.activity.getWindowManager().getDefaultDisplay().getMetrics(dm);
-		this.displayDensity = dm.density;
+		this.displayDensity = activity.getResources().getDisplayMetrics().density;
 
 		String b64 = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAQAAADZc7J/AAAAH0lEQVR42mNk" +
 			"oBAwjhowasCoAaMGjBowasCoAcPNAACOMAAhOO/A7wAAAABJRU5ErkJggg==";
@@ -106,7 +131,38 @@ public class Matoya extends SurfaceView implements
 		Bitmap bm = BitmapFactory.decodeByteArray(iCursorData, 0, iCursorData.length, null);
 		this.invisCursor = PointerIcon.create(bm, 0, 0);
 
-		activity.setContentView(this);
+		FrameLayout root = new FrameLayout(activity);
+		root.addView(this);
+		root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+			@Override
+			public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+				int top, left, right, bottom;
+
+				if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+					android.graphics.Insets in = insets.getInsets(
+						WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+					top = in.top;
+					left = in.left;
+					right = in.right;
+					bottom = in.bottom;
+
+					// Track the real keyboard state, the user can dismiss it without
+					// going through showKeyboard (back gesture, IME hide button)
+					Matoya.this.kbShowing = insets.isVisible(WindowInsets.Type.ime());
+
+				} else {
+					top = insets.getSystemWindowInsetTop();
+					left = insets.getSystemWindowInsetLeft();
+					right = insets.getSystemWindowInsetRight();
+					bottom = insets.getSystemWindowInsetBottom();
+				}
+
+				v.setPadding(left, top, right, bottom);
+				return insets;
+			}
+		});
+
+		activity.setContentView(root);
 
 		ClipboardManager clipboard = (ClipboardManager) this.activity.getSystemService(Context.CLIPBOARD_SERVICE);
 		clipboard.addPrimaryClipChangedListener(this);
@@ -117,6 +173,8 @@ public class Matoya extends SurfaceView implements
 		this.getHolder().addCallback(this);
 		this.detector.setOnDoubleTapListener(this);
 		this.detector.setContextClickListener(this);
+		this.sdetector.setQuickScaleEnabled(false);
+		this.sdetector.setStylusScaleEnabled(false);
 		this.setFilterTouchesWhenObscured(true);
 		this.setFocusableInTouchMode(true);
 		this.setFocusable(true);
@@ -277,22 +335,69 @@ public class Matoya extends SurfaceView implements
 				app_mouse_motion(false, event.getX(0), event.getY(0));
 
 		} else {
+			classifyGesture(event);
+
 			this.detector.onTouchEvent(event);
 			this.sdetector.onTouchEvent(event);
 
 			app_unhandled_touch(event.getActionMasked(), event.getX(0), event.getY(0), event.getPointerCount());
+
+			// Clear sticky gesture state after the event was sent
+			int action = event.getActionMasked();
+			if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ||
+				(action == MotionEvent.ACTION_POINTER_UP && event.getPointerCount() <= 2))
+				this.gesture = GESTURE_NONE;
 		}
 
 		return true;
 	}
 
+	// Compute two finger gesture and determine if the movement is either scroll or zoom (scale).
+	private void classifyGesture(MotionEvent event) {
+		if (event.getPointerCount() < 2)
+			return;
+
+		float dx = event.getX(1) - event.getX(0);
+		float dy = event.getY(1) - event.getY(0);
+		float span = (float) Math.hypot(dx, dy);
+		float focusX = (event.getX(0) + event.getX(1)) / 2.0f;
+		float focusY = (event.getY(0) + event.getY(1)) / 2.0f;
+
+		int action = event.getActionMasked();
+
+		// Start two figure gesture
+		if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() == 2) {
+			this.gesture = GESTURE_NONE;
+			this.scaleForwarded = false;
+			this.gestureSpan = span;
+			this.gestureFocusX = focusX;
+			this.gestureFocusY = focusY;
+			return;
+		}
+
+		if (action != MotionEvent.ACTION_MOVE || this.gesture != GESTURE_NONE)
+			return;
+
+		float spanDelta = Math.abs(span - this.gestureSpan);
+		float focusDelta = (float) Math.hypot(focusX - this.gestureFocusX, focusY - this.gestureFocusY);
+
+		if (Math.max(spanDelta, focusDelta) < this.touchSlop)
+			return;
+
+		this.gesture = spanDelta > focusDelta ? GESTURE_SCALE : GESTURE_SCROLL;
+
+		if (this.gesture == GESTURE_SCROLL) {
+			float axisX = Math.abs(focusX - this.gestureFocusX);
+			float axisY = Math.abs(focusY - this.gestureFocusY);
+
+			this.scrollAxis = axisX > 2.0f * axisY ? SCROLL_AXIS_X :
+				axisY > 2.0f * axisX ? SCROLL_AXIS_Y : SCROLL_AXIS_BOTH;
+		}
+	}
+
 	@Override
 	public boolean onDown(MotionEvent event) {
-		if (isMouseEvent(event))
-			return false;
-
-		this.scroller.forceFinished(true);
-		return true;
+		return false;
 	}
 
 	@Override
@@ -313,14 +418,35 @@ public class Matoya extends SurfaceView implements
 		if (isMouseEvent(event))
 			return;
 
+		// While a long press gesture is in progress, other events will not fire until
+		// the finger is release. We manually cancel it to force the detector to start
+		// processing touch events again as soon as possible.
+		MotionEvent cancel = MotionEvent.obtain(event);
+		cancel.setAction(MotionEvent.ACTION_CANCEL);
+		this.detector.onTouchEvent(cancel);
+
 		if (app_long_press(event.getX(0), event.getY(0)))
-			this.vibrator.vibrate(10);
+			this.vibrator.vibrate(VibrationEffect.createOneShot(10, VibrationEffect.DEFAULT_AMPLITUDE));
 	}
 
 	@Override
 	public boolean onScroll(MotionEvent event1, MotionEvent event2, float distanceX, float distanceY) {
 		if (isMouseEvent(event1) || isMouseEvent(event2))
 			return false;
+
+		if (event2.getPointerCount() > 1) {
+			if (this.gesture != GESTURE_SCROLL)
+				return true;
+
+			if (this.scrollAxis == SCROLL_AXIS_X)
+				distanceY = 0.0f;
+
+			if (this.scrollAxis == SCROLL_AXIS_Y)
+				distanceX = 0.0f;
+
+			if (Math.round(distanceX) == 0 && Math.round(distanceY) == 0)
+				return true;
+		}
 
 		this.scroller.forceFinished(true);
 		app_scroll(event2.getX(0), event2.getY(0), distanceX, distanceY, event2.getPointerCount());
@@ -410,23 +536,46 @@ public class Matoya extends SurfaceView implements
 		return this.onGenericMotionEvent(event);
 	}
 
+	private void processScale(ScaleGestureDetector sdetector, boolean start, boolean stop) {
+		if (this.gesture != GESTURE_SCALE)
+			return;
+
+		if (!this.scaleForwarded) {
+			if (stop)
+				return;
+
+			start = true;
+		}
+
+		this.scaleForwarded = !stop;
+
+		float scale = sdetector.getScaleFactor();
+		float focusX = sdetector.getFocusX();
+		float focusY = sdetector.getFocusY();
+
+		app_scale(scale, focusX, focusY, start, stop);
+	}
+
 	@Override
-	public boolean onScale(ScaleGestureDetector detector) {
+	public boolean onScale(ScaleGestureDetector sdetector) {
+		processScale(sdetector, false, false);
 		return true;
 	}
 
 	@Override
 	public boolean onScaleBegin(ScaleGestureDetector sdetector) {
+		processScale(sdetector, true, false);
 		return true;
 	}
 
 	@Override
 	public void onScaleEnd(ScaleGestureDetector sdetector) {
+		processScale(sdetector, false, true);
 	}
 
 
 	/** NDK (Called from C) */
-
+	
 
 	// Fullscreen
 
@@ -578,10 +727,6 @@ public class Matoya extends SurfaceView implements
 		});
 	}
 
-	public boolean getRelativeMouse() {
-		return this.hasPointerCapture();
-	}
-
 
 	// Misc
 
@@ -625,35 +770,47 @@ public class Matoya extends SurfaceView implements
 	}
 
 	public int keyboardHeight() {
-		InputMethodManager imm = (InputMethodManager) this.activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
+			return -1;
 
-		try {
-			java.lang.reflect.Method method = imm.getClass().getMethod("getInputMethodWindowVisibleHeight");
-			return (int) method.invoke(imm);
+		WindowInsets insets = this.getRootWindowInsets();
+		if (insets == null)
+			return -1;
 
-		} catch (Exception e) {
-		}
+		// Handle extra padding that's generated from the system bars.
+		int ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
+		int bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).bottom;
 
-		return -1;
+		return Math.max(0, ime - bars);
 	}
 
 	public boolean keyboardIsShowing() {
+		// Kept in sync with the IME insets by the root insets listener
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+			return this.kbShowing;
+
 		int height = this.keyboardHeight();
 
 		return height == -1 ? this.kbShowing : height > 0;
 	}
 
 	public void showKeyboard(boolean show) {
-		InputMethodManager imm = (InputMethodManager) this.activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+		// The IME APIs must run on the UI thread
+		this.activity.runOnUiThread(() -> {
+			InputMethodManager imm = this.activity.getSystemService(InputMethodManager.class);
 
-		if (show) {
-			imm.showSoftInput(this, 0, null);
+			if (show) {
+				imm.showSoftInput(this, 0);
 
-		} else {
-			imm.hideSoftInputFromWindow(this.getWindowToken(), 0, null);
-		}
+			} else {
+				imm.hideSoftInputFromWindow(this.getWindowToken(), 0);
+			}
+		});
 
-		this.kbShowing = show;
+		// On R+ the insets listener tracks the real keyboard state, setting it here
+		// would report the keyboard as showing before it actually appears
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
+			this.kbShowing = show;
 	}
 
 	public int getOrientation() {

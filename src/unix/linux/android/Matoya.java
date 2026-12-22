@@ -146,15 +146,9 @@ public class Matoya extends SurfaceView implements
 					right = in.right;
 					bottom = in.bottom;
 
-					// The soft keyboard covers the bottom system bar, padding for it
-					// would leave a black bar above the keyboard
-					boolean imeVisible = insets.isVisible(WindowInsets.Type.ime());
-					if (imeVisible)
-						bottom = 0;
-
 					// Track the real keyboard state, the user can dismiss it without
 					// going through showKeyboard (back gesture, IME hide button)
-					Matoya.this.kbShowing = imeVisible;
+					Matoya.this.kbShowing = insets.isVisible(WindowInsets.Type.ime());
 
 				} else {
 					top = insets.getSystemWindowInsetTop();
@@ -783,7 +777,11 @@ public class Matoya extends SurfaceView implements
 		if (insets == null)
 			return -1;
 
-		return insets.getInsets(WindowInsets.Type.ime()).bottom;
+		// Handle extra padding that's generated from the system bars.
+		int ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
+		int bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).bottom;
+
+		return Math.max(0, ime - bars);
 	}
 
 	public boolean keyboardIsShowing() {

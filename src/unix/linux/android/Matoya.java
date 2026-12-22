@@ -13,7 +13,6 @@ import android.view.ScaleGestureDetector;
 import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.PointerIcon;
 import android.view.InputDevice;
 import android.view.InputEvent;
@@ -60,7 +59,7 @@ public class Matoya extends SurfaceView implements
 	Vibrator vibrator;
 	boolean hiddenCursor;
 	boolean defaultCursor;
-	boolean kbShowing;
+	volatile boolean kbShowing;
 
 	static final int GESTURE_NONE = 0;
 	static final int GESTURE_SCROLL = 1;
@@ -146,6 +145,16 @@ public class Matoya extends SurfaceView implements
 					left = in.left;
 					right = in.right;
 					bottom = in.bottom;
+
+					// The soft keyboard covers the bottom system bar, padding for it
+					// would leave a black bar above the keyboard
+					boolean imeVisible = insets.isVisible(WindowInsets.Type.ime());
+					if (imeVisible)
+						bottom = 0;
+
+					// Track the real keyboard state, the user can dismiss it without
+					// going through showKeyboard (back gesture, IME hide button)
+					Matoya.this.kbShowing = imeVisible;
 
 				} else {
 					top = insets.getSystemWindowInsetTop();
@@ -778,24 +787,18 @@ public class Matoya extends SurfaceView implements
 	}
 
 	public boolean keyboardIsShowing() {
+		// Kept in sync with the IME insets by the root insets listener
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+			return this.kbShowing;
+
 		int height = this.keyboardHeight();
 
 		return height == -1 ? this.kbShowing : height > 0;
 	}
 
 	public void showKeyboard(boolean show) {
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-			WindowInsetsController controller = this.activity.getWindow().getInsetsController();
-			if (controller != null) {
-				if (show) {
-					controller.show(WindowInsets.Type.ime());
-
-				} else {
-					controller.hide(WindowInsets.Type.ime());
-				}
-			}
-
-		} else {
+		// The IME APIs must run on the UI thread
+		this.activity.runOnUiThread(() -> {
 			InputMethodManager imm = this.activity.getSystemService(InputMethodManager.class);
 
 			if (show) {
@@ -804,9 +807,12 @@ public class Matoya extends SurfaceView implements
 			} else {
 				imm.hideSoftInputFromWindow(this.getWindowToken(), 0);
 			}
-		}
+		});
 
-		this.kbShowing = show;
+		// On R+ the insets listener tracks the real keyboard state, setting it here
+		// would report the keyboard as showing before it actually appears
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
+			this.kbShowing = show;
 	}
 
 	public int getOrientation() {

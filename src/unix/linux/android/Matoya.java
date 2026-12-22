@@ -62,8 +62,6 @@ public class Matoya extends SurfaceView implements
 	boolean defaultCursor;
 	boolean kbShowing;
 
-	// Two finger movement feeds both the scroll and the scale detector. Each two finger
-	// gesture is classified once, then only the winning detector is forwarded.
 	static final int GESTURE_NONE = 0;
 	static final int GESTURE_SCROLL = 1;
 	static final int GESTURE_SCALE = 2;
@@ -74,8 +72,6 @@ public class Matoya extends SurfaceView implements
 	float gestureFocusY;
 	int touchSlop;
 
-	// A two finger scroll is locked to one axis when the initial movement clearly
-	// favors it, so finger wobble does not leak into the other axis
 	static final int SCROLL_AXIS_BOTH = 0;
 	static final int SCROLL_AXIS_X = 1;
 	static final int SCROLL_AXIS_Y = 2;
@@ -343,7 +339,7 @@ public class Matoya extends SurfaceView implements
 
 			app_unhandled_touch(event.getActionMasked(), event.getX(0), event.getY(0), event.getPointerCount());
 
-			// Release after the detectors so onScaleEnd is still forwarded
+			// Clear sticky gesture state after the event was sent
 			int action = event.getActionMasked();
 			if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ||
 				(action == MotionEvent.ACTION_POINTER_UP && event.getPointerCount() <= 2))
@@ -353,10 +349,7 @@ public class Matoya extends SurfaceView implements
 		return true;
 	}
 
-	// GestureDetector drops its touch slop once a second finger is down and reports
-	// onScroll on any 1px focus movement, while ScaleGestureDetector waits for twice
-	// the touch slop of span change. Left to the detectors, scroll wins every pinch,
-	// so compare span change against focus movement ourselves.
+	// Compute two finger gesture and determine if the movement is either scroll or zoom (scale).
 	private void classifyGesture(MotionEvent event) {
 		if (event.getPointerCount() < 2)
 			return;
@@ -369,6 +362,7 @@ public class Matoya extends SurfaceView implements
 
 		int action = event.getActionMasked();
 
+		// Start two figure gesture
 		if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() == 2) {
 			this.gesture = GESTURE_NONE;
 			this.scaleForwarded = false;
@@ -437,8 +431,6 @@ public class Matoya extends SurfaceView implements
 		if (isMouseEvent(event1) || isMouseEvent(event2))
 			return false;
 
-		// Two finger scrolling is only forwarded once classified as a scroll, and only
-		// along its locked axis
 		if (event2.getPointerCount() > 1) {
 			if (this.gesture != GESTURE_SCROLL)
 				return true;
@@ -542,8 +534,6 @@ public class Matoya extends SurfaceView implements
 	}
 
 	private void processScale(ScaleGestureDetector sdetector, boolean start, boolean stop) {
-		// Only forwarded once classified as a pinch. The detector may have begun
-		// before that, so the first forwarded event is always a start.
 		if (this.gesture != GESTURE_SCALE)
 			return;
 

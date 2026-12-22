@@ -440,7 +440,7 @@ JNIEXPORT void JNICALL Java_group_matoya_lib_Matoya_app_1scroll(JNIEnv *env, job
 	if (CTX.input == MTY_INPUT_MODE_TOUCHSCREEN ||
 		(CTX.long_button == MTY_BUTTON_NONE && fingers > 1))
 	{
-		// A two finger tap becomes a right click on POINTER_UP, but this is a scroll
+		// Prevents two finger tap (right click) from being sent when POINTER_UP fires
 		CTX.double_tap = false;
 
 		MTY_Event evt = {0};
@@ -456,11 +456,8 @@ JNIEXPORT void JNICALL Java_group_matoya_lib_Matoya_app_1scroll(JNIEnv *env, job
 
 		evt.type = MTY_EVENT_SCROLL;
 		evt.scroll.pixels = true;
-		// Positive x scrolls right, same as Windows WM_MOUSEHWHEEL. Content follows the
-		// fingers, so dragging left (positive distance) scrolls right, unlike y which is
-		// inverted because positive wheel y scrolls up. Single finger scrolling in
-		// touchscreen mode stays vertical only.
 		evt.scroll.y = -lrint(y);
+		// Dragging left (positive distance) scrolls right
 		evt.scroll.x = fingers > 1 ? lrint(x) : 0;
 		app_push_event(&CTX, &evt);
 
@@ -480,7 +477,7 @@ JNIEXPORT void JNICALL Java_group_matoya_lib_Matoya_app_1scale(JNIEnv *env, jobj
 {
 	CTX.should_detach = true;
 
-	// A two finger tap becomes a right click on POINTER_UP, but this is a pinch
+	// Prevents two finger tap (right click) from being sent when POINTER_UP fires
 	CTX.double_tap = false;
 
 	MTY_Event evt = {0};
